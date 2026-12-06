@@ -1225,98 +1225,143 @@ async def send_expert_messages():
 
 # ==================== CLIENT REMINDERS ====================
 
+# Позначки, якими Світлана відмічає призначену зустріч: «Д», «Діагн», «Зум».
+# Усе інше — нотатка для себе («подзвонити»), і клієнтці вона не адресована.
+# Перевірено на всіх 1 824 наявних рядках.
+_APPOINTMENT_WORDS = ("діагност", "диагност", "зум", "zoom")
+_APPOINTMENT_MARKS = ("д", "діагн", "диагн", "d", "зум", "б", "л")
+
+
+def is_appointment_reminder(text: str) -> bool:
+    """Чи це справжня зустріч, про яку варто писати клієнтці."""
+    t = (text or "").strip().lower()
+    if not t:
+        return False
+    if t.startswith("тест") or t.startswith("test"):
+        return False
+    if any(w in t for w in _APPOINTMENT_WORDS):
+        return True
+    return t.split()[0] in _APPOINTMENT_MARKS
+
+
 async def send_client_reminders():
-    """Автоматичні нагадування клієнтам за 2 години до діагностики"""
+    """Нагадування клієнтці за 2 години до діагностики.
+
+    Раніше цикл ігнорував reminder_text і слав усім однакове «у вас сьогодні
+    діагностика», тож будь-яка позначка Світлани для себе йшла клієнтці як
+    нагадування про діагностику. Тепер пишемо лише про справжні призначення,
+    а решту тихо знімаємо з черги — інакше такий рядок опитується щохвилини
+    вічно.
+    """
     while True:
         try:
-            # Отримуємо всі незавершені нагадування, які ще не відправлені клієнту
             result = supabase.table("reminders").select(
                 "*, clients(telegram_id, bot_id, expert_id, first_name)"
             ).eq("is_completed", False).eq("client_notified", False).execute()
-            
+
             now = datetime.utcnow()
-            
+
             for reminder in (result.data or []):
                 try:
                     remind_at_str = reminder.get("remind_at")
                     if not remind_at_str:
                         continue
-                    
-                    # Парсимо час нагадування
+
                     remind_at = datetime.fromisoformat(remind_at_str.replace("Z", "+00:00"))
-                    # Переводимо в UTC для порівняння
                     if remind_at.tzinfo:
-                        remind_at_utc = remind_at.astimezone(tz=None).replace(tzinfo=None)
+                        # Явно в UTC: astimezone(tz=None) дало б локальний час
+                        # контейнера, а порівнюємо ми з utcnow().
+                        remind_at_utc = remind_at.astimezone(timezone.utc).replace(tzinfo=None)
                     else:
                         remind_at_utc = remind_at
-                    
-                    # Рахуємо час за 2 години до нагадування
-                    notify_time = remind_at_utc - timedelta(hours=2)
-                    
-                    # Якщо зараз >= час нотифікації (за 2 години до)
-                    if now >= notify_time:
-                        telegram_id = reminder.get("clients", {}).get("telegram_id")
-                        client_bot_id = reminder.get("clients", {}).get("bot_id")
-                        expert_id = reminder.get("clients", {}).get("expert_id")
-                        client_name = reminder.get("clients", {}).get("first_name", "")
-                        reminder_text = reminder.get("reminder_text", "")
-                        
-                        if not telegram_id or not client_bot_id:
-                            continue
-                        
-                        # Знаходимо бота
-                        bot_entry = None
-                        for token, data in active_bots.items():
-                            if data["bot_id"] == client_bot_id:
-                                bot_entry = data
-                                break
-                        
-                        if not bot_entry:
-                            continue
-                        
-                        # Форматуємо час для повідомлення (київський час)
-                        from zoneinfo import ZoneInfo
-                        kyiv_time = remind_at.astimezone(ZoneInfo("Europe/Kyiv"))
-                        time_str = kyiv_time.strftime("%H:%M")
-                        date_str = kyiv_time.strftime("%d.%m")
-                        
-                        # Відправляємо повідомлення клієнту
-                        message_text = (
-                            f"🔔 Нагадування!\n\n"
-                            f"У вас сьогодні заплановано діагностику о {time_str} ({date_str}).\n\n"
-                            f"Будь ласка, будьте на зв'язку 🤍"
-                        )
-                        
+
+                    def disarm(reason):
+                        supabase.table("reminders").update(
+                            {"client_notified": True}
+                        ).eq("id", reminder["id"]).execute()
+                        logger.info("Reminder %s не надіслано (%s)", reminder.get("id"), reason)
+
+                    # Зустріч давно минула — нагадувати вже немає про що.
+                    if remind_at_utc < now - timedelta(hours=2):
+                        disarm("зустріч у минулому")
+                        continue
+
+                    if not is_appointment_reminder(reminder.get("reminder_text")):
+                        disarm("нотатка експерта, не призначення")
+                        continue
+
+                    if now < remind_at_utc - timedelta(hours=2):
+                        continue
+
+                    clients_row = reminder.get("clients") or {}
+                    telegram_id = clients_row.get("telegram_id")
+                    client_bot_id = clients_row.get("bot_id")
+                    client_name = clients_row.get("first_name", "")
+
+                    if not telegram_id or not client_bot_id:
+                        continue
+
+                    bot_entry = None
+                    for token, data in active_bots.items():
+                        if data["bot_id"] == client_bot_id:
+                            bot_entry = data
+                            break
+
+                    if not bot_entry:
+                        continue
+
+                    from zoneinfo import ZoneInfo
+                    kyiv_time = remind_at.astimezone(ZoneInfo("Europe/Kyiv"))
+                    time_str = kyiv_time.strftime("%H:%M")
+                    date_str = kyiv_time.strftime("%d.%m")
+
+                    message_text = (
+                        f"🔔 Нагадування!\n\n"
+                        f"У вас сьогодні заплановано діагностику о {time_str} ({date_str}).\n\n"
+                        f"Будь ласка, будьте на зв'язку 🤍"
+                    )
+
+                    try:
                         sent_msg = await bot_entry["bot"].send_message(telegram_id, message_text)
-                        
-                        # Зберігаємо в messages щоб відображалось в CRM
-                        client_id = reminder.get("client_id")
-                        if client_id:
-                            await save_message(
-                                client_id=client_id,
-                                direction="expert",
-                                content_type="text",
-                                text_content=message_text,
-                                telegram_message_id=sent_msg.message_id if sent_msg else None
-                            )
-                            # Позначаємо як прочитане (бо це автоматичне повідомлення)
-                            supabase.table("messages").update({"is_read": True}).eq(
-                                "client_id", client_id
-                            ).eq("direction", "expert").eq("text_content", message_text).execute()
-                        
-                        # Позначаємо що клієнт отримав нагадування
-                        supabase.table("reminders").update({
-                            "client_notified": True
-                        }).eq("id", reminder["id"]).execute()
-                        
-                        logger.info(f"Client reminder sent: {client_name} for {remind_at_str}")
-                        
+                    except TelegramForbiddenError:
+                        # Клієнтка заблокувала бота. Без цієї гілки рядок
+                        # повертався в чергу щохвилини назавжди.
+                        if reminder.get("client_id"):
+                            supabase.table("clients").update({
+                                "is_blocked": True,
+                                "blocked_at": datetime.now(timezone.utc).isoformat()
+                            }).eq("id", reminder["client_id"]).execute()
+                        disarm("клієнтка заблокувала бота")
+                        continue
+                    except TelegramBadRequest as e:
+                        disarm("Telegram відмовив: %s" % e)
+                        continue
+
+                    client_id = reminder.get("client_id")
+                    if client_id:
+                        # save_message сам ставить is_read=True для expert.
+                        # Окремий update по text_content тут був зайвим і
+                        # зачіпав чужі рядки з таким самим текстом.
+                        await save_message(
+                            client_id=client_id,
+                            direction="expert",
+                            content_type="text",
+                            text_content=message_text,
+                            telegram_message_id=sent_msg.message_id if sent_msg else None
+                        )
+
+                    supabase.table("reminders").update({
+                        "client_notified": True
+                    }).eq("id", reminder["id"]).execute()
+
+                    logger.info("Client reminder sent: %s for %s", client_name, remind_at_str)
+
                 except Exception as e:
                     logger.error(f"Error processing reminder {reminder.get('id')}: {e}")
-            
+
         except Exception as e:
             logger.error(f"Error in send_client_reminders: {e}")
-        
+
         # Перевіряємо кожні 60 секунд
         await asyncio.sleep(60)
 

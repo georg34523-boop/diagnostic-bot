@@ -1784,8 +1784,12 @@ const Broadcast = ({ clients, onSendBroadcast, broadcasts = [], onDeleteBroadcas
 
   // Заблокованих не беремо: бот однаково отримає відмову, а база
   // виглядатиме більшою, ніж є, і конверсія буде заниженою.
-  const alive = clients.filter(c => !c.is_blocked);
-  const blockedCount = clients.length - alive.length;
+  // Тих, хто просив більше не писати, не беремо теж. Робимо це саме тут, бо
+  // `alive` — єдине місце, через яке проходить і звичайна розсилка, і тестова:
+  // інакше виключення можна було б обійти, увімкнувши тестовий режим.
+  const alive = clients.filter(c => !c.is_blocked && !c.contact_optout_at);
+  const blockedCount = clients.filter(c => c.is_blocked).length;
+  const optOutCount = clients.filter(c => !c.is_blocked && c.contact_optout_at).length;
 
   // Ручний список виключень: телефони, @нікнейми або id, по одному в рядок.
   // Телефони порівнюємо лише за цифрами — формати у всіх різні.
@@ -2036,6 +2040,7 @@ const Broadcast = ({ clients, onSendBroadcast, broadcasts = [], onDeleteBroadcas
         <div className="text-zinc-500 text-sm">
           Отримувачів: <span className={`font-medium ${testMode ? 'text-emerald-400' : 'text-white'}`}>{filtered.length}</span>
           {blockedCount > 0 && <span className="text-zinc-600"> · заблокували бота: {blockedCount}, їх пропускаємо</span>}
+          {optOutCount > 0 && <span className="text-amber-500"> · просили не писати: {optOutCount}, їх пропускаємо</span>}
           {testMode && <span className="text-zinc-600"> — тестовий режим</span>}
           {!testMode && segId && segMode !== 'none' && (
             <span className="text-zinc-600">

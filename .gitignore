@@ -1,0 +1,14 @@
+# Ключі. Саме через відсутність цього файлу .env колись потрапив
+# у публічний репозиторій разом із BOT_TOKEN і сервісним ключем Supabase.
+.env
+.env.*
+
+node_modules/
+dist/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+.vercel/
+.vercel
+.env*

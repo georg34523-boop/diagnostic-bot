@@ -1,0 +1,22 @@
+# Vercel збирає лише панель (rootDirectory = web). Усе інше — код бота,
+# і в завантаженні йому робити нічого. Передусім .env: там BOT_TOKEN
+# і сервісний ключ Supabase.
+.env
+.env.*
+.git/
+__pycache__/
+*.pyc
+*.pyo
+main.py
+ai_agent.py
+api.py
+generate_knowledge.py
+init.sql
+Dockerfile
+Procfile
+nixpacks.toml
+runtime.txt
+requirements.txt
+/App.jsx
+node_modules
+dist
