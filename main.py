@@ -1,4 +1,5 @@
 import os
+import re
 import asyncio
 import logging
 import aiohttp
@@ -125,6 +126,9 @@ MEDIA_FILE_IDS = {}
 # Пауза між відправками. Telegram глушить бота приблизно на 30 повідомленнях
 # за секунду; 0.05 с дає ~20/сек — з запасом. 1444 людини ≈ 75 секунд.
 BROADCAST_PAUSE = 0.05
+
+# Теги форматування, дозволені в тексті розсилки
+STYLE_TAGS = re.compile(r"</?[bi]>")
 
 
 def remember_file_id(url, sent_message):
@@ -983,7 +987,21 @@ async def send_expert_messages():
                     elif cached and ctype == "document":
                         sent_message = await bot.send_document(telegram_id, cached, caption=msg.get("text_content"), reply_markup=kb)
                     elif msg["content_type"] == "text" and msg.get("text_content"):
-                        sent_message = await bot.send_message(telegram_id, msg["text_content"], reply_to_message_id=tg_reply_to, reply_markup=kb)
+                        # Форматування <b>/<i> вмикаємо лише для розсилок з кнопкою.
+                        # Звичайні відповіді в чаті йдуть як є: випадковий «<»
+                        # у них не має ламати відправку.
+                        styled = bool(kb and STYLE_TAGS.search(msg["text_content"]))
+                        try:
+                            sent_message = await bot.send_message(
+                                telegram_id, msg["text_content"], reply_to_message_id=tg_reply_to,
+                                reply_markup=kb, parse_mode="HTML" if styled else None)
+                        except TelegramBadRequest as fmt_err:
+                            if not styled or "parse entities" not in str(fmt_err):
+                                raise
+                            logger.warning(f"Розмітка не розібралась, шлю без неї: {fmt_err}")
+                            sent_message = await bot.send_message(
+                                telegram_id, STYLE_TAGS.sub("", msg["text_content"]),
+                                reply_to_message_id=tg_reply_to, reply_markup=kb)
                     elif msg["content_type"] == "photo" and msg.get("file_url"):
                         async with aiohttp.ClientSession() as session:
                             async with session.get(msg["file_url"]) as resp:
@@ -1177,6 +1195,9 @@ async def send_expert_messages():
                     update_data = {"is_read": True}
                     if sent_message:
                         update_data["telegram_message_id"] = sent_message.message_id
+                    # В адмінці та історії чату показуємо текст без тегів
+                    if kb and STYLE_TAGS.search(msg.get("text_content") or ""):
+                        update_data["text_content"] = STYLE_TAGS.sub("", msg["text_content"])
                     supabase.table("messages").update(update_data).eq("id", msg["id"]).execute()
                     processed_ids.add(msg["id"])
                     logger.info(f"Sent message {msg['id']} to {telegram_id}")
