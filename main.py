@@ -963,7 +963,13 @@ async def send_expert_messages():
                     kb = None
                     if msg.get("button_text") and msg.get("button_url"):
                         kb = InlineKeyboardMarkup(inline_keyboard=[[
-                            InlineKeyboardButton(text=msg["button_text"], url=msg["button_url"])
+                            InlineKeyboardButton(
+                                text=msg["button_text"],
+                                url=msg["button_url"],
+                                # Синя кнопка (Bot API 9.4). aiogram 3.4.1 цього поля
+                                # не знає, але передає його далі як є.
+                                style="primary",
+                            )
                         ]])
 
                     if cached and ctype == "voice":
